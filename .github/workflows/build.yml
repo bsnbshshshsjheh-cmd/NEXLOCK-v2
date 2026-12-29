@@ -1,101 +1,392 @@
-name: NEXLOCK Android APK Builder
+
+name: NEXLOCK V2 - Advanced APK Builder
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: "Select build"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+
   push:
     branches:
       - main
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
-  group: nexlock-${{ github.ref }}
+  group: nexlock-v2-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "17"
+  ANDROID_API: "35"
+  BUILD_TOOLS: "35.0.0"
+  GRADLE_VERSION: "8.9"
+  APP_NAME: "NEXLOCK"
 
 jobs:
   build:
-    name: Build NEXLOCK 2.0
+    name: NEXLOCK V2 APK Build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+
+      # =====================================
+      # STEP 1 - CHECKOUT
+      # =====================================
+
+      - name: Download Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      # =====================================
+      # STEP 2 - JAVA ENVIRONMENT
+      # =====================================
+
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install Android SDK packages
+      - name: Verify Java
         run: |
-          sdkmanager \
+          echo "Checking Java..."
+          java -version
+          javac -version
+          echo "Java ready"
+
+      # =====================================
+      # STEP 3 - ANDROID SDK
+      # =====================================
+
+      - name: Detect Android SDK
+        shell: bash
+        run: |
+          set -e
+
+          if [ -z "$ANDROID_HOME" ]; then
+            echo "ANDROID_HOME not detected"
+
+            if [ -d "/usr/local/lib/android/sdk" ]; then
+              echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            else
+              echo "Android SDK directory missing"
+              exit 1
+            fi
+          fi
+
+          echo "Android SDK location:"
+          echo "$ANDROID_HOME"
+
+      - name: Locate SDK Manager
+        shell: bash
+        run: |
+          set -e
+
+          SDKMANAGER=$(find "$ANDROID_HOME" \
+            -type f \
+            -name sdkmanager \
+            2>/dev/null | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "SDK Manager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+          echo "SDK Manager detected successfully"
+
+      - name: Configure Android Environment
+        run: |
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      # =====================================
+      # STEP 4 - SDK LICENSES
+      # =====================================
+
+      - name: Accept Android Licenses
+        shell: bash
+        run: |
+          set +e
+
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --licenses
+
+          RESULT=$?
+
+          echo "License processing finished"
+          exit 0
+
+      # =====================================
+      # STEP 5 - INSTALL SDK PACKAGES
+      # =====================================
+
+      - name: Install Required Android Packages
+        shell: bash
+        run: |
+          set -e
+
+          echo "Installing Android SDK..."
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Set up Gradle
+          echo "Android packages installed"
+
+      # =====================================
+      # STEP 6 - VERIFY SDK
+      # =====================================
+
+      - name: Verify SDK Installation
+        shell: bash
+        run: |
+          set -e
+
+          echo "Checking Android platform..."
+
+          test -d "$ANDROID_HOME/platforms/android-35"
+
+          echo "Checking build tools..."
+
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
+
+          echo "Checking platform tools..."
+
+          test -f "$ANDROID_HOME/platform-tools/adb"
+
+          echo "All Android SDK components are ready"
+
+      # =====================================
+      # STEP 7 - GRADLE
+      # =====================================
+
+      - name: Configure Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.9"
+          cache-disabled: false
 
-      - name: Validate project files
+      - name: Verify Gradle
         run: |
-          test -f settings.gradle
-          test -f build.gradle
-          test -f app/build.gradle
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/java/com/nexlock/app/MainActivity.java
-          test -f app/src/main/java/com/nexlock/app/AppWatchService.java
-          test -f app/src/main/java/com/nexlock/app/LockActivity.java
-
-      - name: Show build environment
-        run: |
-          java -version
           gradle --version
-          sdkmanager --list_installed
 
-      - name: Build debug APK
-        run: gradle --no-daemon --stacktrace --warning-mode all clean assembleDebug
+      # =====================================
+      # STEP 8 - PROJECT VALIDATION
+      # =====================================
 
-      - name: Verify APK
+      - name: Validate NEXLOCK Project
+        shell: bash
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          ls -lh "$APK"
+          set -e
+
+          echo "Checking project files..."
+
+          REQUIRED_FILES=(
+            "settings.gradle"
+            "build.gradle"
+            "gradle.properties"
+            "app/build.gradle"
+            "app/src/main/AndroidManifest.xml"
+            "app/src/main/java/com/nexlock/app/MainActivity.java"
+            "app/src/main/java/com/nexlock/app/AppWatchService.java"
+            "app/src/main/java/com/nexlock/app/LockActivity.java"
+            "app/src/main/res/xml/nexlock_accessibility.xml"
+            "app/src/main/res/values/styles.xml"
+            "app/src/main/res/values/strings.xml"
+          )
+
+          for FILE in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$FILE" ]; then
+              echo "Missing file: $FILE"
+              exit 1
+            fi
+
+            echo "FOUND: $FILE"
+          done
+
+          echo "Project validation successful"
+
+      # =====================================
+      # STEP 9 - PROJECT INFORMATION
+      # =====================================
+
+      - name: Display Project Information
+        run: |
+          echo "=============================="
+          echo "PROJECT: NEXLOCK"
+          echo "VERSION: 2.0"
+          echo "BUILD: DEBUG"
+          echo "JAVA: 17"
+          echo "ANDROID API: 35"
+          echo "GRADLE: 8.9"
+          echo "=============================="
+
+      # =====================================
+      # STEP 10 - CLEAN BUILD
+      # =====================================
+
+      - name: Clean Previous Build
+        run: |
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            clean
+
+      # =====================================
+      # STEP 11 - BUILD APK
+      # =====================================
+
+      - name: Compile NEXLOCK
+        shell: bash
+        run: |
+          set -e
+
+          echo "Starting NEXLOCK compilation..."
+
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            --warning-mode all \
+            --max-workers 2 \
+            assembleDebug
+
+          echo "Compilation completed"
+
+      # =====================================
+      # STEP 12 - CHECK APK
+      # =====================================
+
+      - name: Validate Generated APK
+        shell: bash
+        run: |
+          set -e
+
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+
+          echo "Checking generated APK..."
+
+          if [ ! -f "$APK_PATH" ]; then
+            echo "APK NOT FOUND"
+            exit 1
+          fi
+
+          if [ ! -s "$APK_PATH" ]; then
+            echo "APK FILE IS EMPTY"
+            exit 1
+          fi
+
+          echo "APK successfully generated"
+
+          ls -lh "$APK_PATH"
+
+      # =====================================
+      # STEP 13 - PREPARE RELEASE
+      # =====================================
+
+      - name: Prepare APK Release
+        shell: bash
+        run: |
+          set -e
+
           mkdir -p release
-          cp "$APK" release/NEXLOCK.apk
+
+          cp \
+            app/build/outputs/apk/debug/app-debug.apk \
+            release/NEXLOCK-V2.apk
+
+          echo "Release prepared"
+
+          ls -lh release/
+
+      # =====================================
+      # STEP 14 - APK INFORMATION
+      # =====================================
+
+      - name: APK File Information
+        run: |
+          echo "APK NAME: NEXLOCK-V2.apk"
+
+          echo "APK SIZE:"
+          du -h release/NEXLOCK-V2.apk
+
+          echo "APK CHECKSUM:"
+          sha256sum release/NEXLOCK-V2.apk
+
+      # =====================================
+      # STEP 15 - UPLOAD APK
+      # =====================================
 
       - name: Upload NEXLOCK APK
         uses: actions/upload-artifact@v4
         with:
-          name: NEXLOCK-APK
-          path: release/NEXLOCK.apk
+          name: NEXLOCK-V2-APK
+          path: release/NEXLOCK-V2.apk
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
-      - name: Upload diagnostics if build fails
-        if: failure()
+      # =====================================
+      # STEP 16 - UPLOAD BUILD REPORT
+      # =====================================
+
+      - name: Upload Build Reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NEXLOCK-Build-Diagnostics
+          name: NEXLOCK-V2-Build-Reports
           path: |
-            **/build/reports/**
-            **/build/outputs/logs/**
+            app/build/reports/
+            app/build/outputs/logs/
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Build summary
+      # =====================================
+      # STEP 17 - SUCCESS SUMMARY
+      # =====================================
+
+      - name: Build Success Summary
         if: success()
+        shell: bash
         run: |
-          echo "## NEXLOCK 2.0 build successful" >> "$GITHUB_STEP_SUMMARY"
-          echo "Artifact: NEXLOCK-APK" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK: NEXLOCK.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "# NEXLOCK V2 BUILD SUCCESS" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Application: NEXLOCK" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Version: 2.0" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Build: Debug APK" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Status: SUCCESS" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Output: NEXLOCK-V2.apk" >> "$GITHUB_STEP_SUMMARY"
+
+      # =====================================
+      # STEP 18 - FAILURE SUMMARY
+      # =====================================
+
+      - name: Build Failure Summary
+        if: failure()
+        run: |
+          echo "# NEXLOCK BUILD FAILED" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Check the failed step in Actions logs." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Android SDK, Gradle and project files should be checked." \
+            >> "$GITHUB_STEP_SUMMARY"
