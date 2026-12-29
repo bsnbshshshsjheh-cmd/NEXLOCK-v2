@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">NEXLOCK</string>
+    <string name="accessibility_description">Mendeteksi aplikasi yang dipilih untuk dikunci oleh NEXLOCK.</string>
+</resources>
